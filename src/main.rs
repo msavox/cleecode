@@ -831,7 +831,7 @@ fn run(
                     // culprit.
                     if app.drawer.is_some() {
                         app.drawer = None;
-                    } else if app.terminals.len() > 1 {
+                    } else if !app.terminals.is_empty() {
                         let idx = app.active_terminal.min(app.terminals.len() - 1);
                         app.close_terminal(idx);
                     } else if app.settings.show_terminal {

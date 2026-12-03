@@ -4451,22 +4451,19 @@ impl App {
             reaped |= window.reap_exited();
         }
         self.terminals.retain(|w| !w.tabs.is_empty());
-        // Never leave the workspace with no terminal at all.
-        if self.terminals.is_empty() {
-            if let Ok(w) = TerminalWindow::new(24, 80, &self.root) {
-                self.terminals.push(w);
-            }
-        }
+        // An empty workspace stays empty. It used to open a fresh shell here "so one terminal is
+        // always there", which meant closing the last one brought it straight back — "starting
+        // shell…" where you had just closed a pane. A terminal is something you ask for, not
+        // something that reconstitutes itself.
         if self.terminals.len() != before {
             self.active_terminal = self.active_terminal.min(self.terminals.len().saturating_sub(1));
             reaped = true;
         }
-        // The drawer is reaped on its own terms, and deliberately *not* under the invariant
-        // above. Never leaving the workspace without a terminal is right for the terminal panel;
-        // applied here it would put a shell where an agent had been, which on screen is
-        // indistinguishable from the agent still being there — the worst possible lie for a pane
-        // whose whole job is holding a conversation. An agent that has ended returns the drawer
-        // to the launcher: the conversation is over, and the choice is on offer again.
+        // The drawer is reaped on its own terms, separately from the terminal panel. It never
+        // grows a shell when the last agent ends: a shell where a conversation had been would look
+        // like the agent was still there, the worst possible lie for a pane whose whole job is
+        // holding that conversation. An agent that has ended returns the drawer to the launcher:
+        // the conversation is over, and the choice is on offer again.
         if let Some(drawer) = self.drawer.as_mut() {
             // Who is in there, read *before* the reaping: a tab that has ended is dropped by
             // `reap_exited` and there is nothing left to ask its name of afterwards. Read off each
@@ -13017,12 +13014,9 @@ impl App {
     }
 
     /// Closes the whole terminal window at `index` — every tab in it — keeping the active index
-    /// valid. The last window stays: there is always at least one terminal.
+    /// valid. The workspace is allowed to end up with no terminals at all: a shell is a tool, not
+    /// a fixture of the layout, and Terminal ▸ New terminal brings one back.
     pub fn close_terminal(&mut self, index: usize) {
-        if self.terminals.len() <= 1 {
-            self.status_message = i18n::msg_min_one_terminal(self.settings.lang);
-            return;
-        }
         if index >= self.terminals.len() {
             return;
         }
@@ -13031,6 +13025,11 @@ impl App {
         // a window before it went, and never let it fall off the end.
         if self.active_terminal > index || self.active_terminal >= self.terminals.len() {
             self.active_terminal = self.active_terminal.saturating_sub(1);
+        }
+        // No pane left to hold the keyboard: hand it back to the editor rather than to a
+        // terminal window that no longer exists.
+        if self.terminals.is_empty() && self.focus == Focus::Terminal {
+            self.focus = Focus::Editor;
         }
     }
 
@@ -13103,14 +13102,9 @@ impl App {
         }
     }
 
-    /// Closes a single tab within a window. If it was the window's last tab, the window goes too.
-    /// The very last terminal in the workspace is kept — there is always at least one.
+    /// Closes a single tab within a window. If it was the window's last tab, the window goes too,
+    /// and if that was the last window the workspace simply has no terminal until one is opened.
     pub fn close_terminal_tab(&mut self, window_idx: usize, tab_idx: usize) {
-        let total: usize = self.terminals.iter().map(|w| w.tabs.len()).sum();
-        if total <= 1 {
-            self.status_message = i18n::msg_min_one_terminal(self.settings.lang);
-            return;
-        }
         let Some(window) = self.terminals.get_mut(window_idx) else { return };
         if tab_idx >= window.tabs.len() {
             return;
@@ -13124,6 +13118,9 @@ impl App {
             self.terminals.remove(window_idx);
             if self.active_terminal > window_idx || self.active_terminal >= self.terminals.len() {
                 self.active_terminal = self.active_terminal.saturating_sub(1);
+            }
+            if self.terminals.is_empty() && self.focus == Focus::Terminal {
+                self.focus = Focus::Editor;
             }
         }
     }
@@ -15535,7 +15532,11 @@ impl App {
             }
             MenuAction::ToggleTerminal => {
                 self.settings.show_terminal = !self.settings.show_terminal;
-                if !self.settings.show_terminal && self.focus == Focus::Terminal {
+                if self.settings.show_terminal && self.terminals.is_empty() {
+                    // Showing an empty terminal panel would be a frame with nothing in it. The
+                    // same row is how somebody asks for a shell back after closing the last one.
+                    self.new_terminal();
+                } else if !self.settings.show_terminal && self.focus == Focus::Terminal {
                     self.cycle_focus(true);
                 }
             }
@@ -16056,21 +16057,23 @@ impl App {
     /// the resize seam that shares this row claims it.
     fn handle_terminal_titlebar_click(&mut self, col: u16, row: u16, areas: &ui::Areas) -> bool {
         let Some(term_areas) = &areas.terminals else { return false };
-        let window_close = self.terminals.len() > 1;
         let lang = self.settings.lang;
         for (i, rect) in term_areas.iter().enumerate() {
             if row != rect.y || col < rect.x || col >= rect.x + rect.width {
                 continue;
             }
-            // The whole-window close button.
-            if window_close && ui::terminal_close_cell(*rect) == Some((col, row)) {
+            // A pane can be on screen with no window behind it after the last terminal closed;
+            // there is nothing to hit in that case.
+            let Some(_window) = self.terminals.get(i) else { continue };
+            // The whole-window close button, on the last window too.
+            if ui::terminal_close_cell(*rect) == Some((col, row)) {
                 self.close_terminal(i);
                 return true;
             }
             // A tab, when the window has more than one: its ✕ closes it, elsewhere switches to it.
             let tab_count = self.terminals[i].tabs.len();
             if tab_count > 1 {
-                let strip = ui::terminal_tab_strip_rect(*rect, window_close);
+                let strip = ui::terminal_tab_strip_rect(*rect, true);
                 let labels = ui::terminal_tab_labels(&self.terminals[i], i, lang);
                 if let Some((t, tab)) = ui::terminal_tab_ranges(strip, &labels)
                     .into_iter()
@@ -19175,6 +19178,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// The last window can go, whether closed whole or by closing its last tab. An empty
+    /// workspace must not leave a phantom pane in the layout — there is no title bar to click —
+    /// and a new terminal still opens normally afterwards.
+    #[test]
+    fn the_workspace_may_end_up_with_no_terminals() {
+        let dir = setup_dir("no_terminals");
+        let mut app = App::new(dir.clone(), 24, 80).unwrap();
+        while app.terminals.len() > 1 {
+            app.close_terminal(0);
+        }
+        assert_eq!(app.terminals.len(), 1);
+
+        app.close_terminal_tab(0, 0);
+        assert!(app.terminals.is_empty(), "the last tab took its window with it");
+        assert_eq!(app.active_terminal, 0);
+        app.settings.show_terminal = true;
+        let areas = ui::compute_layout(Rect::new(0, 0, 80, 24), &ui::LayoutParams::from_app(&app));
+        assert!(areas.terminals.is_some_and(|t| t.is_empty()), "no phantom pane");
+        assert_eq!(areas.editor.bottom(), areas.status.y, "the editor takes back the whole pane");
+
+        app.new_terminal();
+        assert_eq!(app.terminals.len(), 1, "a new terminal opens as usual");
+        app.close_terminal(0);
+        assert!(app.terminals.is_empty(), "closing the whole last window works too");
+        app.poll_terminal_exits();
+        assert!(app.terminals.is_empty(), "the next poll must not grow a shell back");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The close box on the last window is live: the ■ the eye sees is the one the mouse hits,
+    /// even when nothing will be left behind it.
+    #[test]
+    fn the_last_terminals_close_box_is_clickable() {
+        let dir = setup_dir("last_close_box");
+        let mut app = App::new(dir.clone(), 24, 80).unwrap();
+        while app.terminals.len() > 1 {
+            app.close_terminal(0);
+        }
+        let full = Rect::new(0, 0, 80, 24);
+        let areas = ui::compute_layout(full, &ui::LayoutParams::from_app(&app));
+        let rect = areas.terminals.as_ref().unwrap()[0];
+        let (col, row) = ui::terminal_close_cell(rect).unwrap();
+        assert!(app.handle_terminal_titlebar_click(col, row, &areas));
+        assert!(app.terminals.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The completion index's rule about which open buffers contribute their words: an ordinary

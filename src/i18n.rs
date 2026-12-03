@@ -3275,13 +3275,6 @@ pub fn msg_terminal_create_error(lang: Lang, err: &str) -> String {
     }
 }
 
-pub fn msg_min_one_terminal(lang: Lang) -> String {
-    match lang {
-        Lang::En => "At least one terminal must remain".to_string(),
-        Lang::It => "Deve rimanere almeno un terminale".to_string(),
-    }
-}
-
 pub fn msg_project_folder(lang: Lang, path: &str) -> String {
     match lang {
         Lang::En => format!("Project folder: {path}"),
