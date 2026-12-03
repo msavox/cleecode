@@ -4451,22 +4451,19 @@ impl App {
             reaped |= window.reap_exited();
         }
         self.terminals.retain(|w| !w.tabs.is_empty());
-        // Never leave the workspace with no terminal at all.
-        if self.terminals.is_empty() {
-            if let Ok(w) = TerminalWindow::new(24, 80, &self.root) {
-                self.terminals.push(w);
-            }
-        }
+        // An empty workspace stays empty. It used to open a fresh shell here "so one terminal is
+        // always there", which meant closing the last one brought it straight back — "starting
+        // shell…" where you had just closed a pane. A terminal is something you ask for, not
+        // something that reconstitutes itself.
         if self.terminals.len() != before {
             self.active_terminal = self.active_terminal.min(self.terminals.len().saturating_sub(1));
             reaped = true;
         }
-        // The drawer is reaped on its own terms, and deliberately *not* under the invariant
-        // above. Never leaving the workspace without a terminal is right for the terminal panel;
-        // applied here it would put a shell where an agent had been, which on screen is
-        // indistinguishable from the agent still being there — the worst possible lie for a pane
-        // whose whole job is holding a conversation. An agent that has ended returns the drawer
-        // to the launcher: the conversation is over, and the choice is on offer again.
+        // The drawer is reaped on its own terms, separately from the terminal panel. It never
+        // grows a shell when the last agent ends: a shell where a conversation had been would look
+        // like the agent was still there, the worst possible lie for a pane whose whole job is
+        // holding that conversation. An agent that has ended returns the drawer to the launcher:
+        // the conversation is over, and the choice is on offer again.
         if let Some(drawer) = self.drawer.as_mut() {
             // Who is in there, read *before* the reaping: a tab that has ended is dropped by
             // `reap_exited` and there is nothing left to ask its name of afterwards. Read off each
@@ -19201,11 +19198,14 @@ mod tests {
         app.settings.show_terminal = true;
         let areas = ui::compute_layout(Rect::new(0, 0, 80, 24), &ui::LayoutParams::from_app(&app));
         assert!(areas.terminals.is_some_and(|t| t.is_empty()), "no phantom pane");
+        assert_eq!(areas.editor.bottom(), areas.status.y, "the editor takes back the whole pane");
 
         app.new_terminal();
         assert_eq!(app.terminals.len(), 1, "a new terminal opens as usual");
         app.close_terminal(0);
         assert!(app.terminals.is_empty(), "closing the whole last window works too");
+        app.poll_terminal_exits();
+        assert!(app.terminals.is_empty(), "the next poll must not grow a shell back");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

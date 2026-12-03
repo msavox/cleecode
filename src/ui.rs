@@ -446,14 +446,20 @@ pub fn compute_layout(full: Rect, p: &LayoutParams) -> Areas {
             (None, main_area)
         };
         let (editor, terminals) = if p.show_terminal {
-            let h = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([
-                    Constraint::Percentage(100 - p.terminal_pct),
-                    Constraint::Percentage(p.terminal_pct),
-                ])
-                .split(rest);
-            (h[0], Some(terminal_panes(h[1], &p.terminal_weights, Direction::Vertical)))
+            if p.terminal_weights.is_empty() {
+                // No windows to tile: give the whole column to the editor instead of reserving a
+                // strip that would sit there empty after the last terminal closed.
+                (rest, Some(Vec::new()))
+            } else {
+                let h = Layout::default()
+                    .direction(Direction::Horizontal)
+                    .constraints([
+                        Constraint::Percentage(100 - p.terminal_pct),
+                        Constraint::Percentage(p.terminal_pct),
+                    ])
+                    .split(rest);
+                (h[0], Some(terminal_panes(h[1], &p.terminal_weights, Direction::Vertical)))
+            }
         } else {
             (rest, None)
         };
@@ -472,14 +478,20 @@ pub fn compute_layout(full: Rect, p: &LayoutParams) -> Areas {
         }
     } else {
         let (main_top, terminals) = if p.show_terminal {
-            let v = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([
-                    Constraint::Percentage(100 - p.terminal_pct),
-                    Constraint::Percentage(p.terminal_pct),
-                ])
-                .split(main_area);
-            (v[0], Some(terminal_panes(v[1], &p.terminal_weights, Direction::Horizontal)))
+            if p.terminal_weights.is_empty() {
+                // Same as the right-docked arrangement: with no windows there is no strip to
+                // reserve, and the editor takes back the rows it used to lose to a shell.
+                (main_area, Some(Vec::new()))
+            } else {
+                let v = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints([
+                        Constraint::Percentage(100 - p.terminal_pct),
+                        Constraint::Percentage(p.terminal_pct),
+                    ])
+                    .split(main_area);
+                (v[0], Some(terminal_panes(v[1], &p.terminal_weights, Direction::Horizontal)))
+            }
         } else {
             (main_area, None)
         };
