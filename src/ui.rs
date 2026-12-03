@@ -219,8 +219,10 @@ const HANDLE_LABEL: &str = " \u{25b4} Shell ";
 const HANDLE_WIDTH: u16 = 9;
 
 fn terminal_panes(area: Rect, weights: &[u16], direction: Direction) -> Vec<Rect> {
+    // No terminals means no pane, not one empty rectangle: an empty rectangle would still take
+    // its share of the screen and carry a title bar with nothing behind it to close.
     let constraints: Vec<Constraint> = if weights.is_empty() {
-        vec![Constraint::Fill(1)]
+        return Vec::new();
     } else {
         weights.iter().map(|&w| Constraint::Fill(w.max(1))).collect()
     };
@@ -5932,10 +5934,11 @@ struct TerminalChrome {
     /// Whether the layout resize mode is on, which colours the focused border differently.
     resizing: bool,
     focused: bool,
-    /// Whether to offer the window ■ in the corner. False for the last terminal window, which
-    /// cannot be closed; true for the drawer, where it hides the column and leaves every pty
-    /// running — `App::click_drawer` claims that cell before anything else can, so the
-    /// resemblance to the panel's own button never becomes a route into `close_terminal`.
+    /// Whether to offer the window ■ in the corner: every terminal has one, including the last,
+    /// because the workspace may now be left with none. True for the drawer as well, where it
+    /// hides the column and leaves every pty running — `App::click_drawer` claims that cell before
+    /// anything else can, so the resemblance to the panel's own button never becomes a route into
+    /// `close_terminal`.
     ///
     /// It is also what pushes the tab strip four cells in rather than one, so the chips never sit
     /// under the box or its padding: see `terminal_tab_strip_rect`.
@@ -5961,7 +5964,9 @@ fn draw_terminals(f: &mut Frame, app: &mut App, term_areas: &[Rect]) {
     let pal = app.palette();
     let lang = app.settings.lang;
     let resizing = app.layout_resize_active();
-    let closable = app.terminals.len() > 1;
+    // Every terminal window gets its close box, the last one included: closing it leaves no
+    // terminal rather than a status line saying it cannot be done.
+    let closable = true;
     for (i, area) in term_areas.iter().enumerate() {
         let id = crate::app::ScrollbarId::Terminal(i);
         // Asked before the window is borrowed mutably below: it is a question about the app as a
@@ -6001,8 +6006,8 @@ fn draw_single_terminal(
         .border_style(focused_border_style(pal, focused, resizing));
     // The close box goes on before any other title, because left titles are laid out in the order
     // they were added: first in means the cell just inside the top-left corner, which is the cell
-    // `terminal_close_cell` hands to the mouse. Offered only when there's another terminal to fall
-    // back to — the last one can't be closed, so the button would only mislead.
+    // `terminal_close_cell` hands to the mouse. It is there on the last window too, because an
+    // editor with no terminal is a perfectly good state — the panel is a tool, not a fixture.
     if window_close {
         block = with_close_box(block, pal);
     }
@@ -7653,6 +7658,8 @@ mod tests {
         assert_eq!(uneven[0].width, 75);
         assert_eq!(uneven[1].width, 25);
         assert_eq!(uneven[1].x, uneven[0].x + uneven[0].width);
+        // With no terminals there is no pane at all, not one empty rectangle wearing a title bar.
+        assert!(terminal_panes(area, &[], Direction::Horizontal).is_empty());
     }
 
     /// Hiding the menu bar is a preference about the idle screen, not a promise never to show a
