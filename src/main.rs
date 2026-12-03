@@ -43,8 +43,8 @@ mod wsview;
 use anyhow::Result;
 use app::App;
 use crossterm::event::{
-    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event,
+    self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+    EnableFocusChange, EnableMouseCapture, Event,
 };
 use ratatui::layout::Rect;
 use settings::Settings;
@@ -228,6 +228,9 @@ fn apply_event(app: &mut App, event: Event, size: ratatui::layout::Size) -> Resu
                 app.handle_mouse(mouse, &areas, full);
             }
             Event::Paste(text) => app.handle_paste(text),
+            // The file is written at once rather than at the next tick, so switching away from
+            // the editor leaves the disk in the state the screen was in.
+            Event::FocusLost => app.autosave_on_focus_lost(),
             // Nothing to do: the next frame is drawn against the new size, and one is always
             // drawn after an event.
             Event::Resize(_, _) => {}
@@ -446,7 +449,9 @@ fn main() -> Result<()> {
         preview::detect_background();
     }
     let enhanced = matches!(crossterm::terminal::supports_keyboard_enhancement(), Ok(true));
-    crossterm::execute!(stdout(), EnableMouseCapture, EnableBracketedPaste)?;
+    // Focus tracking, so leaving the window can bring the automatic save forward. Terminals that
+    // do not implement it simply never send the event; the three-second tick is still there.
+    crossterm::execute!(stdout(), EnableMouseCapture, EnableBracketedPaste, EnableFocusChange)?;
     if enhanced {
         let _ = crossterm::execute!(
             stdout(),
@@ -478,7 +483,12 @@ fn main() -> Result<()> {
     if enhanced {
         let _ = crossterm::execute!(stdout(), crossterm::event::PopKeyboardEnhancementFlags);
     }
-    let _ = crossterm::execute!(stdout(), DisableBracketedPaste, DisableMouseCapture);
+    let _ = crossterm::execute!(
+        stdout(),
+        DisableBracketedPaste,
+        DisableMouseCapture,
+        DisableFocusChange
+    );
     let _ = crossterm::execute!(stdout(), crossterm::terminal::LeaveAlternateScreen);
     let _ = crossterm::terminal::disable_raw_mode();
     match result {
@@ -894,6 +904,7 @@ fn run(
             app.poll_run_watch();
             app.poll_inspector();
             app.poll_autosave();
+            app.poll_file_autosave();
             app.poll_mcp();
             // Beside the other two clients that speak over a pipe, and after them for no reason
             // beyond the order they were written in: a debug adapter that said nothing this frame
