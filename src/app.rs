@@ -568,6 +568,14 @@ const RUN_WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_millis
 /// is a sentence, and long enough that nobody ever notices it happening.
 const AUTOSAVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How often dirty named buffers are written to their own files.
+///
+/// Three seconds, not debounced: the check is one `elapsed()` per frame and the write is one
+/// atomic rename per dirty buffer, so the cost is a handful of syscalls every three seconds even
+/// in the worst case — a person typing without stopping. It means the file on disk is never more
+/// than three seconds behind the buffer, which is the whole point of the switch.
+const FILE_AUTOSAVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// How long after the last thing a run published it counts as finished. Counted from the moment
 /// the session was seen to write, not from the moment the prompt came back — the two are the same
 /// only for a script that draws nothing. Long enough that a script printing four figures one at a
@@ -1096,6 +1104,12 @@ pub struct App {
     /// it is a wall. Cleared by the next tick that writes something, so a disk that was freed up
     /// can complain again if it fills a second time.
     autosave_complained: bool,
+    /// When the files themselves were last written by the timer. See [`App::poll_file_autosave`].
+    last_file_autosave: Instant,
+    /// The same latch as `autosave_complained`, for writes to the files rather than to the
+    /// recovery directory. One sentence about a full disk is a warning; the same sentence every
+    /// three seconds takes over the status line.
+    file_autosave_complained: bool,
 }
 
 /// Which of the five questions the git panel is answering.
@@ -4114,6 +4128,8 @@ impl App {
             git_wanted: None,
             last_autosave: Instant::now(),
             autosave_complained: false,
+            last_file_autosave: Instant::now(),
+            file_autosave_complained: false,
         })
     }
 
@@ -4186,6 +4202,7 @@ impl App {
             md_toolbar: self.settings.show_md_toolbar,
             word_wrap: self.settings.word_wrap,
             follow_agent_edits: self.settings.follow_agent_edits,
+            auto_save: self.settings.auto_save,
             drawer_open: self.drawer_is_open(),
         }
     }
@@ -5105,6 +5122,77 @@ impl App {
             }
             Some(_) => {}
             None if wrote => self.autosave_complained = false,
+            None => {}
+        }
+    }
+
+    /// The timer behind File ▸ Auto Save: writes every dirty named buffer to its own file.
+    ///
+    /// Self-throttled rather than driven by a timer thread, in the same shape as
+    /// [`App::poll_autosave`]: one `elapsed()` per frame costs nothing, and reading the setting
+    /// here means turning it off in the menu takes effect on the very next frame.
+    pub fn poll_file_autosave(&mut self) {
+        if !self.settings.auto_save || self.last_file_autosave.elapsed() < FILE_AUTOSAVE_INTERVAL {
+            return;
+        }
+        self.last_file_autosave = Instant::now();
+        self.write_dirty_files();
+    }
+
+    /// The same write, brought forward when the window loses focus.
+    ///
+    /// The tick would get there within three seconds anyway; doing it now means tabbing away to
+    /// another application leaves the file as it looked when you left it, which is the moment
+    /// somebody actually thinks about whether their work is on disk.
+    pub fn autosave_on_focus_lost(&mut self) {
+        self.write_dirty_files();
+    }
+
+    /// Writes the named dirty buffers. Shared by the tick and the focus handler so the two paths
+    /// cannot disagree about what counts as a buffer worth saving.
+    fn write_dirty_files(&mut self) {
+        if !self.settings.auto_save {
+            return;
+        }
+        let lang = self.settings.lang;
+        let mut saved = 0usize;
+        let mut failure = None;
+        let mut written = Vec::new();
+        for editor in &mut self.editors {
+            // The same exclusions as Save All: an unnamed buffer needs a name chosen by a human,
+            // a preview holds a picture instead of text, and a read-only buffer cannot be written
+            // under its own name without saying so first.
+            if !editor.dirty
+                || editor.path.is_none()
+                || editor.preview.is_some()
+                || editor.is_read_only()
+            {
+                continue;
+            }
+            match editor.save() {
+                Ok(()) => {
+                    saved += 1;
+                    written.extend(editor.path.clone());
+                }
+                Err(e) => failure = Some(format!("{}: {}", editor.title(lang), e)),
+            }
+        }
+        // Auto-saving settings.toml changes the chords just as a manual save does; otherwise
+        // which of the two wrote the file would decide whether the new keybindings took effect.
+        for path in written {
+            self.reload_keymap_if_settings_were_saved(&path);
+        }
+        match failure {
+            Some(detail) if !self.file_autosave_complained => {
+                self.file_autosave_complained = true;
+                self.status_message = i18n::msg_auto_save_failed(lang, &detail);
+            }
+            Some(_) => {}
+            None if saved > 0 => {
+                self.file_autosave_complained = false;
+                // The tab strip's dirty marks and the status bar have to let go of the file.
+                self.mark_dirty();
+            }
             None => {}
         }
     }
@@ -15632,6 +15720,11 @@ impl App {
             MenuAction::SaveAll => {
                 self.save_all();
             }
+            MenuAction::ToggleAutoSave => {
+                self.settings.auto_save = !self.settings.auto_save;
+                self.status_message =
+                    i18n::msg_auto_save(self.settings.lang, self.settings.auto_save);
+            }
             MenuAction::RunTarget => self.open_run_menu(self.editor_pane_focus),
             MenuAction::Quit => self.request_quit(),
             MenuAction::ShowAbout => self.show_about = true,
@@ -19175,6 +19268,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// The automatic write is the plain `Editor::save` path, with the same exclusions as Save All:
+    /// a named dirty buffer lands on disk and stops being dirty; an unnamed one is left for the
+    /// user to name; and turning the switch off stops the writes at once.
+    #[test]
+    fn auto_save_writes_named_dirty_buffers_and_respects_the_switch() {
+        let dir = setup_dir("auto_save");
+        let path = dir.join("note.txt");
+        std::fs::write(&path, "before\n").unwrap();
+        let mut app = App::new(dir.clone(), 24, 80).unwrap();
+        app.settings.auto_save = true;
+        app.open_file_in_tab(path.clone());
+        app.editor_mut().insert_str("after\n");
+        assert!(app.editor().dirty, "the edit is unsaved");
+        app.write_dirty_files();
+        assert!(!app.editor().dirty);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "after\nbefore\n");
+
+        app.editor_mut().insert_str("later\n");
+        app.settings.auto_save = false;
+        app.write_dirty_files();
+        assert!(app.editor().dirty, "off means off, including on the next tick");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "after\nbefore\n",
+            "nothing was written while the switch was off"
+        );
+
+        // The timer itself: a tick that is not due yet does nothing, one that is due writes.
+        app.settings.auto_save = true;
+        app.last_file_autosave = Instant::now();
+        app.poll_file_autosave();
+        assert!(app.editor().dirty, "three seconds have not passed");
+        app.last_file_autosave = Instant::now() - FILE_AUTOSAVE_INTERVAL - Duration::from_millis(1);
+        app.poll_file_autosave();
+        assert!(!app.editor().dirty, "the due tick wrote it");
+        let final_text = std::fs::read_to_string(&path).unwrap();
+        assert!(final_text.contains("later"), "the edit made while off was eventually written");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The completion index's rule about which open buffers contribute their words: an ordinary

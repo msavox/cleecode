@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 /// newest settings — where plots open, the mouse, the language — were drawn off the bottom of a
 /// box sized from this number and skipped by a cursor that wrapped on it. A setting nobody can
 /// see is a setting that does not exist.
-pub const SETTINGS_COUNT: usize = 20;
+pub const SETTINGS_COUNT: usize = 21;
 
 pub const SIDEBAR_WIDTH_RANGE: (u16, u16) = (15, 60);
 /// How tall the sidebar's shell half may be dragged, borders included. The floor is a border, a
@@ -307,6 +307,13 @@ pub struct Settings {
     // five seconds, which is short enough not to matter and long enough to cost nothing.
     #[serde(default = "default_true")]
     pub autosave_recovery: bool,
+    // Whether dirty named buffers are written to their own files every few seconds and when the
+    // window loses focus. On by default: this is the safety net a person expects from an editor
+    // that already keeps recovery copies, and the File menu carries the switch for anybody who
+    // would rather save with their own hands. The copies above are a different thing — they keep
+    // work that has never been saved under a name; this writes the file itself.
+    #[serde(default = "default_true")]
+    pub auto_save: bool,
     // Whether the title card appears at startup. On, because it is where a named workspace
     // announces itself and it costs under two seconds — but it is still two seconds in front of
     // the file you opened the editor to change, and somebody starting CleeCode twenty times a
@@ -712,6 +719,7 @@ impl Default for Settings {
             plots_in_tabs: true,
             follow_agent_edits: false,
             autosave_recovery: true,
+            auto_save: true,
             show_splash: true,
             update_check: true,
             transparent_background: false,
@@ -1254,6 +1262,24 @@ mod tests {
         assert_eq!(settings.rows().len(), SETTINGS_COUNT);
     }
 
+    /// Auto save is on from the first launch, and its row is the same one `activate` flips — found
+    /// by label rather than by a number, so inserting a row above it cannot silently move the arm.
+    #[test]
+    fn the_auto_save_row_toggles_the_setting_from_on() {
+        let mut settings = Settings::default();
+        assert!(settings.auto_save, "on from the first launch");
+        for lang in [Lang::En, Lang::It] {
+            settings.lang = lang;
+            let label = i18n::t(lang, Key::SettingAutoSave);
+            let idx =
+                settings.rows().iter().position(|r| r.label == label).expect("auto save has a row");
+            settings.activate(idx);
+            assert!(!settings.auto_save, "{lang:?}: first press turns it off");
+            settings.activate(idx);
+            assert!(settings.auto_save, "{lang:?}: second press turns it back on");
+        }
+    }
+
     /// `activate` is a match on the row's index, so a row inserted in the middle without
     /// renumbering below it silently flips its neighbour instead. Every row has to *do*
     /// something: toggled twice, each one comes back to where it started, and toggled once, at
@@ -1719,6 +1745,9 @@ impl Settings {
                 label: i18n::t(lang, Key::SettingLanguage),
                 value: self.lang.label().to_string(),
             },
+            // Last in the list on purpose: an index-based match below stays where it is when a
+            // row is added, and the File menu is the primary switch for this one anyway.
+            SettingRow { label: i18n::t(lang, Key::SettingAutoSave), value: b(self.auto_save) },
         ]
     }
 
@@ -1767,6 +1796,7 @@ impl Settings {
             // rather than what CleeCode draws.
             18 => self.pane_pixel_pct = next_pane_pixel_pct(self.pane_pixel_pct),
             19 => self.lang = self.lang.next(),
+            20 => self.auto_save = !self.auto_save,
             _ => {}
         }
     }
