@@ -639,7 +639,9 @@ const EN: &[Page] = &[
             "will not start doing so here.",
             "",
             "A shell that exits closes its tab, and a window with no tabs left",
-            "disappears. There is always at least one terminal.",
+            "disappears. The ■ on a window's top bar closes it, the last one",
+            "included — an editor with no terminal is fine, and Terminal ▸ New",
+            "terminal brings one back when you want it.",
         ],
     ),
     (
