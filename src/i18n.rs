@@ -37,6 +37,9 @@ pub enum Key {
     ItemSave,
     ItemSaveAs,
     ItemSaveAll,
+    /// The File menu's switch. A value column reads On/Off beside it, so the row answers both
+    /// "can I stop this" and "is it on now" without opening the settings modal.
+    ItemAutoSave,
     ItemQuit,
     ItemToggleSidebar,
     ItemToggleTerminal,
@@ -184,6 +187,9 @@ pub enum Key {
     SettingAgentEditsAllow,
     SettingAgentEditsDeny,
     SettingAutosaveRecovery,
+    /// Writes dirty named buffers to their own files. Unlike the recovery row above, this one
+    /// really does save the file.
+    SettingAutoSave,
     SettingPlotsInTabs,
     SettingPlotsNoDisplay,
     SettingPlotsTabs,
@@ -354,6 +360,9 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
 
         (Lang::En, ItemSaveAll) => "Save All",
         (Lang::It, ItemSaveAll) => "Salva tutto",
+
+        (Lang::En, ItemAutoSave) => "Auto Save",
+        (Lang::It, ItemAutoSave) => "Salvataggio automatico",
 
         (Lang::En, ItemQuit) => "Quit",
         (Lang::It, ItemQuit) => "Esci",
@@ -756,6 +765,9 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
         // written for you", and this never writes your file. It writes a copy elsewhere.
         (Lang::En, SettingAutosaveRecovery) => "Keep recovery copies of unsaved files",
         (Lang::It, SettingAutosaveRecovery) => "Tieni copie di ripristino dei file non salvati",
+
+        (Lang::En, SettingAutoSave) => "Auto save files (every 3 seconds)",
+        (Lang::It, SettingAutoSave) => "Salva i file automaticamente (ogni 3 secondi)",
 
         // Named for the question rather than for one of its two answers. As "Plots as tabs"
         // with an on/off beside it, the row said nothing about what "off" meant — and "off"
@@ -3235,6 +3247,29 @@ pub fn msg_save_error(lang: Lang, err: &str) -> String {
     match lang {
         Lang::En => format!("Error saving: {err}"),
         Lang::It => format!("Errore salvataggio: {err}"),
+    }
+}
+
+/// Said when the File menu's Auto Save row is picked. It says the interval as well as the state,
+/// so the person who just toggled it knows when the next write will happen.
+pub fn msg_auto_save(lang: Lang, on: bool) -> String {
+    match lang {
+        Lang::En if on => "Auto save on — changed files are written every 3 seconds",
+        Lang::En => "Auto save off — files are saved only when you ask",
+        Lang::It if on => {
+            "Salvataggio automatico attivo — i file modificati sono salvati ogni 3 secondi"
+        }
+        Lang::It => "Salvataggio automatico disattivo — i file si salvano solo su richiesta",
+    }
+    .to_string()
+}
+
+/// Said once when an automatic save fails. A latch in the app keeps this from taking over the
+/// status line every three seconds while a disk stays full.
+pub fn msg_auto_save_failed(lang: Lang, detail: &str) -> String {
+    match lang {
+        Lang::En => format!("Auto save failed: {detail}"),
+        Lang::It => format!("Salvataggio automatico non riuscito: {detail}"),
     }
 }
 

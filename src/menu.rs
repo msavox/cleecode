@@ -26,6 +26,9 @@ pub enum MenuAction {
     OpenSettings,
     EditKeybindings,
     SaveAll,
+    /// Whether dirty named buffers go to disk on their own. The File menu's own switch, with an
+    /// On/Off readout beside it like the other toggles here.
+    ToggleAutoSave,
     NewTerminal,
     CloseTerminal,
     Save,
@@ -163,6 +166,7 @@ impl MenuAction {
         MenuAction::OpenSettings,
         MenuAction::EditKeybindings,
         MenuAction::SaveAll,
+        MenuAction::ToggleAutoSave,
         MenuAction::NewTerminal,
         MenuAction::CloseTerminal,
         MenuAction::Save,
@@ -318,6 +322,8 @@ pub struct MenuStates {
     pub md_toolbar: bool,
     /// Whether long lines are folded onto the next row of the screen.
     pub word_wrap: bool,
+    /// Whether dirty named buffers are written every few seconds without being asked.
+    pub auto_save: bool,
     /// Whether files touched from outside open themselves beside your work. The setting, again:
     /// outside a repository it is on and does nothing, and the status line is where that is
     /// said — a menu that read "off" there would be answering a different question.
@@ -341,6 +347,9 @@ pub fn item_value(lang: Lang, action: MenuAction, states: MenuStates) -> Option<
         }
         MenuAction::ToggleWordWrap => {
             Some(i18n::t(lang, if states.word_wrap { Key::On } else { Key::Off }))
+        }
+        MenuAction::ToggleAutoSave => {
+            Some(i18n::t(lang, if states.auto_save { Key::On } else { Key::Off }))
         }
         MenuAction::ToggleFollowAgentEdits => {
             Some(i18n::t(lang, if states.follow_agent_edits { Key::On } else { Key::Off }))
@@ -368,12 +377,15 @@ pub fn item_value_width(lang: Lang, action: MenuAction) -> usize {
             [true, false].into_iter().flat_map(move |md_toolbar| {
                 [true, false].into_iter().flat_map(move |word_wrap| {
                     [true, false].into_iter().flat_map(move |follow_agent_edits| {
-                        [true, false].into_iter().map(move |drawer_open| MenuStates {
-                            plots_in_tabs,
-                            md_toolbar,
-                            word_wrap,
-                            follow_agent_edits,
-                            drawer_open,
+                        [true, false].into_iter().flat_map(move |drawer_open| {
+                            [true, false].into_iter().map(move |auto_save| MenuStates {
+                                plots_in_tabs,
+                                md_toolbar,
+                                word_wrap,
+                                follow_agent_edits,
+                                drawer_open,
+                                auto_save,
+                            })
                         })
                     })
                 })
@@ -431,6 +443,10 @@ pub fn menu_defs() -> Vec<MenuDef> {
                 group(Key::ItemSave, MenuAction::Save, Some("Ctrl+S")),
                 item(Key::ItemSaveAs, MenuAction::SaveAs, None),
                 item(Key::ItemSaveAll, MenuAction::SaveAll, Some("Ctrl+Shift+S")),
+                // Next to the save commands rather than under View: this is a switch on *writing
+                // the file*, and a person looking for it reaches for File. Its On/Off is read out
+                // in the shortcut column like the other switches, so it can be checked at a glance.
+                group(Key::ItemAutoSave, MenuAction::ToggleAutoSave, None),
                 group(Key::ItemCloseFile, MenuAction::CloseFile, Some("Ctrl+W")),
                 group(Key::ItemNextTab, MenuAction::NextTab, Some("Ctrl+Shift+→")),
                 item(Key::ItemPrevTab, MenuAction::PrevTab, Some("Ctrl+Shift+←")),
@@ -1096,6 +1112,7 @@ mod tests {
                     word_wrap: false,
                     follow_agent_edits: false,
                     drawer_open: false,
+                    auto_save: true,
                 },
             );
             let windows = item_value(
@@ -1107,6 +1124,7 @@ mod tests {
                     word_wrap: false,
                     follow_agent_edits: false,
                     drawer_open: false,
+                    auto_save: true,
                 },
             );
             assert!(tabs.is_some() && windows.is_some(), "{lang:?}");
@@ -1115,6 +1133,44 @@ mod tests {
             // moment the item is picked.
             let width = item_value_width(lang, MenuAction::TogglePlotsInTabs);
             assert_eq!(width, tabs.unwrap().chars().count().max(windows.unwrap().chars().count()));
+        }
+    }
+
+    /// The switch sits in File beside the other save commands and reads its state in the same
+    /// column the shortcuts use, without carrying a chord of its own that would draw over the word.
+    #[test]
+    fn the_auto_save_item_is_in_file_and_reads_on_or_off() {
+        for lang in [Lang::En, Lang::It] {
+            let file = menu_defs()
+                .into_iter()
+                .find(|m| i18n::t(lang, m.title_key) == i18n::t(lang, Key::MenuFile))
+                .unwrap();
+            let row = file
+                .items
+                .iter()
+                .find(|i| i.action == MenuAction::ToggleAutoSave)
+                .expect("File menu has Auto Save");
+            assert!(row.shortcut.is_none(), "the value column is its own to draw in");
+            let states = |on| MenuStates {
+                plots_in_tabs: true,
+                md_toolbar: true,
+                word_wrap: false,
+                follow_agent_edits: false,
+                drawer_open: false,
+                auto_save: on,
+            };
+            assert_eq!(
+                item_value(lang, MenuAction::ToggleAutoSave, states(true)),
+                Some(i18n::t(lang, Key::On))
+            );
+            assert_eq!(
+                item_value(lang, MenuAction::ToggleAutoSave, states(false)),
+                Some(i18n::t(lang, Key::Off))
+            );
+            assert_eq!(
+                item_value_width(lang, MenuAction::ToggleAutoSave),
+                i18n::t(lang, Key::On).chars().count().max(i18n::t(lang, Key::Off).chars().count())
+            );
         }
     }
 
@@ -1135,7 +1191,8 @@ mod tests {
                                 md_toolbar: true,
                                 word_wrap: false,
                                 follow_agent_edits: false,
-                                drawer_open: false
+                                drawer_open: false,
+                                auto_save: true
                             }
                         )
                         .is_none(),
