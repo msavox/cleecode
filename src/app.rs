@@ -16381,8 +16381,14 @@ impl App {
         }
         if let Some(sidebar) = areas.sidebar {
             let border_x = sidebar.x + sidebar.width;
+            // On the terminals' row the shell half is the column's width and lines up under it,
+            // so its right edge is the same seam carried down: the half follows the width.
+            let rows = match areas.shell {
+                Some(shell) if !areas.shell_in_sidebar() => shell.y + shell.height,
+                _ => sidebar.y + sidebar.height,
+            };
             if row >= sidebar.y
-                && row < sidebar.y + sidebar.height
+                && row < rows
                 && (col == border_x.saturating_sub(1) || col == border_x)
             {
                 self.dragging = Some(DragTarget::Sidebar);
@@ -16399,7 +16405,13 @@ impl App {
             // aiming at it should not have to know which.
             let on_seam = row == shell.y || row + 1 == shell.y;
             if on_seam && col >= shell.x && col < shell.x + shell.width {
-                self.dragging = Some(DragTarget::ShellPaneHeight);
+                // On the terminals' row that border is the row's own top, and it moves the row
+                // the way the terminals' top border does.
+                self.dragging = Some(if areas.shell_in_sidebar() {
+                    DragTarget::ShellPaneHeight
+                } else {
+                    DragTarget::TerminalHeight
+                });
                 return true;
             }
         }
@@ -17817,7 +17829,7 @@ impl App {
                     self.click_debug_panel(rect, col, row);
                     return;
                 }
-                // The shell half sits inside the sidebar's rectangle, so it is asked first:
+                // The shell half can sit inside the sidebar's rectangle, so it is asked first:
                 // the test below would otherwise claim these rows for the tree and select
                 // whichever of its rows happens to share the line.
                 if let Some(shell) = areas.shell.filter(|r| within(*r, col, row)) {

@@ -1,3 +1,12 @@
+## What's new in 0.30.3
+
+**The shell pane sits beside the terminals.** With the terminals along the bottom, the listing of
+the folder a shell is in is now the first frame of their row, under the sidebar and as wide as it,
+instead of taking the bottom half of the sidebar from the project tree. The tree keeps the whole
+column. The pane's top border moves the terminals' row and its right edge moves the sidebar's
+width, as their own borders do. With the terminals on the right, or hidden, it stays at the bottom
+of the sidebar as before.
+
 ## What's new in 0.30.2
 
 **Clicking a scrolled file tree no longer jumps back to the top.** Once the tree was long enough

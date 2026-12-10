@@ -26,9 +26,10 @@ pub struct Areas {
     /// lives in its own context menu, and once it is hidden there is nothing left to right-click.
     /// The agent drawer answers this with its ribbon; this is the same answer, one row tall.
     pub shell_handle: Option<Rect>,
-    /// The shell half, carved off the bottom of `sidebar`.
+    /// The shell half: the first frame of the terminals' row when the terminals are along the
+    /// bottom, and otherwise carved off the bottom of `sidebar` (see [`Areas::shell_in_sidebar`]).
     ///
-    /// `sidebar` stays the whole column rather than shrinking to the tree: everything that asks
+    /// Where it is carved off the column, `sidebar` stays the whole column rather than shrinking to the tree: everything that asks
     /// "did this happen in the sidebar" — the context menu, the width seam, the focus click —
     /// means the column, and a field that quietly stopped covering its own bottom rows would
     /// have made each of those wrong in a different way.
@@ -72,6 +73,20 @@ pub struct Areas {
     /// the thing it is about.
     pub debug: Option<Rect>,
     pub status: Rect,
+}
+
+impl Areas {
+    /// Whether the shell half is the bottom of the sidebar column rather than a frame of the
+    /// terminals' row. Only then does the tree give up rows to it, and only then is its top border
+    /// a seam of its own; on the terminals' row that border is the row's seam.
+    pub fn shell_in_sidebar(&self) -> bool {
+        match (self.shell, self.sidebar) {
+            (Some(shell), Some(column)) => {
+                shell.x == column.x && shell.y >= column.y && shell.bottom() <= column.bottom()
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Where the drawer is on screen right now, in whichever mode it is in — the one question the
@@ -192,6 +207,28 @@ fn shell_half(sidebar: Option<Rect>, show: bool, rows: u16) -> Option<Rect> {
         return None;
     }
     Some(Rect::new(sidebar.x, sidebar.y + sidebar.height - rows, sidebar.width, rows))
+}
+
+/// The shell half as the first frame of the terminals' row, in the bottom arrangement:
+/// (the half, what is left of the row for the terminal windows).
+///
+/// The same width as the sidebar column, so its right border lines up with the column's and the
+/// two read as one column split by the row's seam. It is a listing of where the shells are, and
+/// it belongs beside them rather than under the project's tree, which it used to share a column
+/// with at the cost of half of it.
+///
+/// It gives way, as the carve off the sidebar does: a row too short for border, one name, border,
+/// or too narrow to leave the terminals a usable width, gets no half and the terminals keep the
+/// whole row.
+fn shell_beside_terminals(row: Rect, show: bool, width: u16) -> (Option<Rect>, Rect) {
+    /// The narrowest the terminals are left with before the half stands down.
+    const KEEP: u16 = 20;
+    if !show || row.height < 3 || width == 0 || row.width < width.saturating_add(KEEP) {
+        return (None, row);
+    }
+    let half = Rect { width, ..row };
+    let rest = Rect { x: row.x + width, width: row.width - width, ..row };
+    (Some(half), rest)
 }
 
 /// The three cells on the sidebar's bottom border that bring the shell half back.
@@ -469,7 +506,7 @@ pub fn compute_layout(full: Rect, p: &LayoutParams) -> Areas {
             status,
         }
     } else {
-        let (main_top, terminals) = if p.show_terminal {
+        let (main_top, term_row) = if p.show_terminal {
             let v = Layout::default()
                 .direction(Direction::Vertical)
                 .constraints([
@@ -477,7 +514,7 @@ pub fn compute_layout(full: Rect, p: &LayoutParams) -> Areas {
                     Constraint::Percentage(p.terminal_pct),
                 ])
                 .split(main_area);
-            (v[0], Some(terminal_panes(v[1], &p.terminal_weights, Direction::Horizontal)))
+            (v[0], Some(v[1]))
         } else {
             (main_area, None)
         };
@@ -492,10 +529,24 @@ pub fn compute_layout(full: Rect, p: &LayoutParams) -> Areas {
             (None, main_top)
         };
 
+        // With the terminals along the bottom the shell half sits on their row, under the
+        // sidebar, and the tree keeps the whole column. Without a terminal row there is nowhere
+        // for it to go but the bottom of the column, which is where it has always been.
+        let (shell, terminals) = match (sidebar, term_row) {
+            (Some(column), Some(row)) => {
+                let (shell, rest) = shell_beside_terminals(row, p.show_shell_pane, column.width);
+                (shell, Some(terminal_panes(rest, &p.terminal_weights, Direction::Horizontal)))
+            }
+            (None, Some(row)) => {
+                (None, Some(terminal_panes(row, &p.terminal_weights, Direction::Horizontal)))
+            }
+            (_, None) => (shell_half(sidebar, p.show_shell_pane, p.shell_pane_rows), None),
+        };
+
         Areas {
             menu_bar,
             sidebar,
-            shell: shell_half(sidebar, p.show_shell_pane, p.shell_pane_rows),
+            shell,
             shell_handle: shell_handle(sidebar, p.show_shell_pane),
             editor,
             terminals,
@@ -1500,9 +1551,13 @@ fn draw_frame(f: &mut Frame, app: &mut App) {
             app.sidebar_pane_focus = SidebarPane::Tree;
         }
         // The tree keeps the column minus whatever the shell half took off the bottom of it.
+        // On the terminals' row the half is beside the column rather than in it, and the tree
+        // keeps all of it.
         let tree_area = match areas.shell {
-            Some(shell) => Rect { height: sidebar_area.height - shell.height, ..sidebar_area },
-            None => sidebar_area,
+            Some(shell) if areas.shell_in_sidebar() => {
+                Rect { height: sidebar_area.height - shell.height, ..sidebar_area }
+            }
+            _ => sidebar_area,
         };
         draw_file_tree(f, app, tree_area);
         if let Some(shell) = areas.shell {
@@ -8334,6 +8389,49 @@ mod tests {
         assert_eq!(shell_half(short, true, 10), Some(Rect::new(0, 4, 30, 3)));
         // Five rows: what is left for the half is under its own floor, so it stands down whole.
         assert_eq!(shell_half(Some(Rect::new(0, 1, 30, 5)), true, 10), None);
+    }
+
+    /// With the terminals along the bottom the shell half is the first frame of their row, the
+    /// sidebar's width, and the tree keeps the whole column above it.
+    #[test]
+    fn the_shell_half_sits_on_the_terminals_row() {
+        let full = Rect::new(0, 0, 200, 40);
+        let params = |show_terminal, show_shell_pane| LayoutParams {
+            show_sidebar: true,
+            show_terminal,
+            show_menubar: true,
+            menu_active: false,
+            terminal_weights: vec![crate::terminal_panel::TERMINAL_WEIGHT_DEFAULT],
+            sidebar_width: 30,
+            show_shell_pane,
+            shell_pane_rows: 10,
+            terminal_pct: 35,
+            terminal_on_right: false,
+            drawer_open: false,
+            drawer_pct: 40,
+            drawer_pinned: true,
+            debug_panel: false,
+        };
+
+        let areas = compute_layout(full, &params(true, true));
+        let sidebar = areas.sidebar.unwrap();
+        let shell = areas.shell.expect("on the row");
+        let terms = areas.terminals.clone().unwrap();
+        assert!(!areas.shell_in_sidebar());
+        assert_eq!(shell.y, terms[0].y, "same row as the terminals");
+        assert_eq!(shell.height, terms[0].height);
+        assert_eq!((shell.x, shell.width), (sidebar.x, sidebar.width), "under the column");
+        assert_eq!(terms[0].x, shell.right(), "the terminals start where it ends");
+        assert_eq!(sidebar.bottom(), shell.y, "the tree keeps the whole column");
+
+        // Put away, the terminals take the whole row back.
+        let off = compute_layout(full, &params(true, false));
+        assert!(off.shell.is_none());
+        assert_eq!(off.terminals.unwrap()[0].x, off.sidebar.unwrap().x);
+
+        // No terminal row: the old carve off the bottom of the column.
+        let alone = compute_layout(full, &params(false, true));
+        assert!(alone.shell_in_sidebar());
     }
 
     #[test]
